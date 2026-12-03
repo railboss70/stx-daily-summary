@@ -1,9 +1,9 @@
-const CACHE = "stx-dps-v22";
+const CACHE = "stx-dps-v23";
 const ASSETS = [
   "./",
   "./index.html",
   "./app.js",
-  "./app.js?v=22",
+  "./app.js?v=23",
   "./fonts/sig-classic.woff2",
   "./fonts/sig-formal.woff2",
   "./fonts/sig-bold.woff2",

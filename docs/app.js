@@ -1,5 +1,5 @@
 const DEFAULT_EMAIL = "reports@stxrailroad.com";
-const APP_VERSION = "22";
+const APP_VERSION = "23";
 const CREW_PRESETS = ["Foreman", "Laborer", "Operator", "Hi-Rail Operator", "Truck Driver", "Welder", "Flagman"];
 const EQUIP_PRESETS = ["Excavator", "Tamper", "Regulator", "Spike Driver", "Loader", "Pickup"];
 const PRESETS = CREW_PRESETS.concat(EQUIP_PRESETS);
@@ -132,7 +132,7 @@ function blankReport(settings) {
     photos: [],
     signatureDataUrl: "",
     sigDrawUrl: "",
-    sigMode: settings.sigMode === "type" ? "type" : "draw",
+    sigMode: settings.sigMode === "type" ? "type" : (settings.sigMode === "photo" && settings.mySig ? "photo" : "draw"),
     sigStyle: settings.sigStyle || "",
     sigName: "",
     recipientEmail: s.defaultEmail || DEFAULT_EMAIL,
@@ -315,7 +315,7 @@ function fillReport(r) {
   if (r.equipmentIssuesExplain == null) r.equipmentIssuesExplain = "";
   if (r.railWork == null) r.railWork = "";
   if (r.railGap == null) r.railGap = "";
-  if (r.sigMode !== "type" && r.sigMode !== "draw") r.sigMode = "draw";
+  if (r.sigMode !== "type" && r.sigMode !== "draw" && r.sigMode !== "photo") r.sigMode = "draw";
   if (r.sigStyle == null) r.sigStyle = "";
   if (r.sigName == null) r.sigName = "";
   if (r.sigDrawUrl == null) r.sigDrawUrl = "";
@@ -530,7 +530,8 @@ function homeHtml() {
     '<div class="card"><h2>Supervisor defaults</h2>' +
     field("Your name", '<input data-set="defaultName" value="' + esc(s.defaultName) + '" placeholder="Print name on reports" autocomplete="name" autocapitalize="words" />') +
     field("Send reports to", '<input type="email" inputmode="email" data-set="defaultEmail" value="' + esc(s.defaultEmail) + '" placeholder="' + DEFAULT_EMAIL + '" />') +
-    '<p class="hint">Office default is ' + DEFAULT_EMAIL + "</p></div>" +
+    '<p class="hint">Office default is ' + DEFAULT_EMAIL + "</p>" +
+    mySigSettingsHtml(s) + "</div>" +
     uomList() + "</main>";
 }
 
@@ -1150,13 +1151,139 @@ function stepHtml(r) {
     field("Email to", '<input type="email" inputmode="email" data-k="recipientEmail" value="' + esc(r.recipientEmail) + '" />') +
     '<p class="hint">This goes out with the report to ' + DEFAULT_EMAIL + "</p>" +
     "<label>Signature</label>" +
-    '<div class="seg sig-mode"><button type="button" data-sigmode="draw" class="' + (r.sigMode !== "type" ? "on" : "") + '">Draw it</button>' +
-    '<button type="button" data-sigmode="type" class="' + (r.sigMode === "type" ? "on" : "") + '">Pick a style</button></div>' +
-    (r.sigMode === "type" ? typedSigHtml(r) :
+    '<div class="seg sig-mode"><button type="button" data-sigmode="draw" class="' + (r.sigMode === "draw" ? "on" : "") + '">Draw it</button>' +
+    '<button type="button" data-sigmode="type" class="' + (r.sigMode === "type" ? "on" : "") + '">Pick a style</button>' +
+    '<button type="button" data-sigmode="photo" class="' + (r.sigMode === "photo" ? "on" : "") + '">My signature</button></div>' +
+    (r.sigMode === "type" ? typedSigHtml(r) : r.sigMode === "photo" ? photoSigHtml(r) :
       '<canvas class="sig" id="sig"></canvas>' +
       '<button class="btn btn-ghost" data-act="clearsig">Clear signature</button>') +
     "</div>" +
     layoutCard(r);
+}
+
+// "My signature": the supervisor's real signature, photographed from paper in
+// Settings and cleaned into dark ink on a see-through background.
+function mySigSettingsHtml(s) {
+  const has = !!s.mySig;
+  return "<label>My signature (from paper)</label>" +
+    (has
+      ? '<div class="mysig-box"><img src="' + esc(s.mySig) + '" alt="Your saved signature" /></div>' +
+        '<p class="hint">Use it on any report: Sign and send, then My signature.</p>' +
+        '<div class="row2"><button type="button" class="btn btn-ghost" data-act="mysigcam">Retake</button>' +
+        '<button type="button" class="btn btn-danger" data-act="mysigdel">Remove</button></div>'
+      : '<p class="hint">Sign your name in dark pen on plain white paper, then take a photo of it. You\'ll drag 4 corners around the signature and the app cleans it up.</p>' +
+        '<div class="row2"><button type="button" class="btn btn-navy" data-act="mysigcam">Take photo</button>' +
+        '<button type="button" class="btn btn-outline" data-act="mysiglib">From library</button></div>') +
+    '<input id="mySigCam" type="file" accept="image/*" capture="environment" hidden />' +
+    '<input id="mySigLib" type="file" accept="image/*" hidden />';
+}
+function photoSigHtml(r) {
+  const mine = store.settings.mySig;
+  if (!mine) {
+    return '<p class="hint" style="margin-top:6px">No saved signature yet. Go back to the home screen and add one under Supervisor defaults, then come back here.</p>';
+  }
+  const on = r.signatureDataUrl && r.signatureDataUrl === mine;
+  return '<p class="hint">Tap your signature to sign this report.</p>' +
+    '<button type="button" data-act="usemysig" class="sig-style' + (on ? " on" : "") + '">' +
+    '<span class="mysig-box" style="margin:0;width:100%"><img src="' + esc(mine) + '" alt="Your saved signature" /></span>' +
+    '<span class="sig-style-label">' + (on ? "My signature · Signed" : "My signature") + "</span></button>";
+}
+async function onMySigFile(e) {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    const loaded = await loadImageFromBlob(file);
+    const orig = await resizeToBlob(loaded.img, 2400, 0.9);
+    URL.revokeObjectURL(loaded.url);
+    const origId = "ms-" + uid();
+    await putPhoto(origId, orig);
+    openCrop("mysig", origId, null, false, true);
+  } catch (err) {
+    toast("Could not open that photo.");
+  }
+}
+// Turn a photo of ink on paper into dark ink on a transparent background,
+// trimmed to the signature. Lighting is evened out first so shadows drop away.
+function sigFromCanvas(src) {
+  const W = src.width, H = src.height;
+  const ctx = src.getContext("2d");
+  const d = ctx.getImageData(0, 0, W, H).data;
+  const gray = new Float32Array(W * H);
+  for (let i = 0, j = 0; j < gray.length; i += 4, j += 1) gray[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+  const B = Math.max(16, Math.round(Math.max(W, H) / 30));
+  const bw = Math.ceil(W / B), bh = Math.ceil(H / B);
+  const bg = new Float32Array(bw * bh);
+  for (let by = 0; by < bh; by += 1) {
+    for (let bx = 0; bx < bw; bx += 1) {
+      const vals = [];
+      for (let yy = by * B; yy < Math.min(H, (by + 1) * B); yy += 2) {
+        for (let xx = bx * B; xx < Math.min(W, (bx + 1) * B); xx += 2) vals.push(gray[yy * W + xx]);
+      }
+      vals.sort((m, n) => m - n);
+      bg[by * bw + bx] = vals.length ? vals[Math.floor(vals.length * 0.9)] : 255;
+    }
+  }
+  const at = (x, y) => Math.max(40, bg[Math.min(bh - 1, Math.max(0, y)) * bw + Math.min(bw - 1, Math.max(0, x))]);
+  const alpha = new Uint8ClampedArray(W * H);
+  for (let y = 0; y < H; y += 1) {
+    const fy = Math.max(0, Math.min(bh - 1, y / B - 0.5)), y0 = Math.floor(fy), ty = fy - y0;
+    for (let x = 0; x < W; x += 1) {
+      const fx = Math.max(0, Math.min(bw - 1, x / B - 0.5)), x0 = Math.floor(fx), tx = fx - x0;
+      const top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * tx;
+      const bot = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * tx;
+      const dark = 1 - gray[y * W + x] / (top + (bot - top) * ty);
+      const a = (dark - 0.14) / 0.3;
+      alpha[y * W + x] = a <= 0 ? 0 : a >= 1 ? 255 : Math.round(a * 255);
+    }
+  }
+  // Drop dark areas that touch the edge of the crop (desk, paper edge, shadows):
+  // a signature sits inside the crop, the background around the paper doesn't.
+  const stack = new Int32Array(W * H);
+  let sp = 0;
+  const seed = (i) => { if (alpha[i] > 30) { alpha[i] = 0; stack[sp++] = i; } };
+  for (let x = 0; x < W; x += 1) { seed(x); seed((H - 1) * W + x); }
+  for (let y = 0; y < H; y += 1) { seed(y * W); seed(y * W + W - 1); }
+  while (sp > 0) {
+    const i = stack[--sp];
+    const x = i % W, y = (i - x) / W;
+    if (x > 0) seed(i - 1);
+    if (x < W - 1) seed(i + 1);
+    if (y > 0) seed(i - W);
+    if (y < H - 1) seed(i + W);
+  }
+  // Trim to rows and columns that hold real ink (ignores stray specks).
+  const minInk = Math.max(2, Math.round(Math.min(W, H) / 400));
+  const rows = new Uint32Array(H), cols = new Uint32Array(W);
+  for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) if (alpha[y * W + x] > 90) { rows[y] += 1; cols[x] += 1; }
+  let y0 = 0, y1 = H - 1, x0 = 0, x1 = W - 1;
+  while (y0 < H && rows[y0] < minInk) y0 += 1;
+  while (y1 > y0 && rows[y1] < minInk) y1 -= 1;
+  while (x0 < W && cols[x0] < minInk) x0 += 1;
+  while (x1 > x0 && cols[x1] < minInk) x1 -= 1;
+  if (y0 >= H || x0 >= W || x1 - x0 < 10 || y1 - y0 < 5) return "";
+  const pad = Math.round(Math.max(W, H) / 60);
+  x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
+  const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+  const k = Math.min(1, 1000 / cw);
+  const ink = document.createElement("canvas");
+  ink.width = cw; ink.height = ch;
+  const ictx = ink.getContext("2d");
+  const id = ictx.createImageData(cw, ch);
+  for (let y = 0; y < ch; y += 1) {
+    for (let x = 0; x < cw; x += 1) {
+      const o = (y * cw + x) * 4;
+      id.data[o] = 20; id.data[o + 1] = 32; id.data[o + 2] = 51;
+      id.data[o + 3] = alpha[(y + y0) * W + (x + x0)];
+    }
+  }
+  ictx.putImageData(id, 0, 0);
+  const out = document.createElement("canvas");
+  out.width = Math.max(1, Math.round(cw * k)); out.height = Math.max(1, Math.round(ch * k));
+  const octx = out.getContext("2d");
+  octx.imageSmoothingQuality = "high";
+  octx.drawImage(ink, 0, 0, out.width, out.height);
+  return out.toDataURL("image/png");
 }
 
 function sigNameOf(r) {
@@ -1679,6 +1806,10 @@ function bind() {
   const cam = document.getElementById("photoFile");
   const lib = document.getElementById("libraryFile");
   if (cam) cam.addEventListener("change", onPhoto);
+  const msc = document.getElementById("mySigCam");
+  const msl = document.getElementById("mySigLib");
+  if (msc) msc.addEventListener("change", onMySigFile);
+  if (msl) msl.addEventListener("change", onMySigFile);
   if (lib) lib.addEventListener("change", onPhoto);
   const rcam = document.getElementById("railPhotoFile");
   const rlib = document.getElementById("railLibFile");
@@ -1711,6 +1842,24 @@ function onAct(e) {
   if (act === "send") sendReport();
   if (act === "sent-yes") markSent();
   if (act === "sent-no") { askSent = false; render(); }
+  if (act === "mysigcam") { const el = document.getElementById("mySigCam"); if (el) el.click(); }
+  if (act === "mysiglib") { const el = document.getElementById("mySigLib"); if (el) el.click(); }
+  if (act === "mysigdel") {
+    store.settings.mySig = "";
+    if (store.settings.sigMode === "photo") store.settings.sigMode = "draw";
+    save();
+    render();
+  }
+  if (act === "usemysig") {
+    const r = active();
+    if (r && store.settings.mySig) {
+      patch({ sigMode: "photo", signatureDataUrl: store.settings.mySig, sigDrawUrl: "" });
+      store.settings.sigMode = "photo";
+      save();
+      render();
+      prepareSendFiles();
+    }
+  }
   if (act === "railphoto") { const el = document.getElementById("railPhotoFile"); if (el) el.click(); }
   if (act === "raillib") { const el = document.getElementById("railLibFile"); if (el) el.click(); }
   if (act === "railtoggle") {
@@ -2058,13 +2207,14 @@ function showCrop() {
   }
   document.body.style.overflow = "hidden";
   const cs = cropState;
-  const label = (JHA_SLOTS.find((sl) => sl[0] === cs.slot) || ["", "JHA"])[1];
-  ov.innerHTML = '<div class="crop-top"><b>' + esc(label) + "</b><span>Drag the 4 corners to the edges of the paper.</span></div>" +
+  const isSig = cs.slot === "mysig";
+  const label = isSig ? "My signature" : (JHA_SLOTS.find((sl) => sl[0] === cs.slot) || ["", "JHA"])[1];
+  ov.innerHTML = '<div class="crop-top"><b>' + esc(label) + "</b><span>" + (isSig ? "Drag the 4 corners around your signature. Leave a little space so no part of it touches the edge." : "Drag the 4 corners to the edges of the paper.") + "</span></div>" +
     '<div class="crop-stage"><canvas id="cropCanvas"></canvas></div>' +
     '<div class="crop-tools">' +
       '<button type="button" class="btn btn-ghost" data-crop="rotate">Rotate ↻</button>' +
       '<button type="button" class="btn btn-ghost" data-crop="reset">Reset corners</button>' +
-      '<button type="button" class="btn ' + (cs.enhance ? "btn-navy" : "btn-ghost") + '" data-crop="enhance">' + (cs.enhance ? "✓ " : "") + "Scan look</button>" +
+      (isSig ? "" : '<button type="button" class="btn ' + (cs.enhance ? "btn-navy" : "btn-ghost") + '" data-crop="enhance">' + (cs.enhance ? "✓ " : "") + "Scan look</button>") +
     "</div>" +
     '<div class="crop-nav"><button type="button" class="btn btn-ghost" data-crop="cancel">Cancel</button>' +
     '<button type="button" class="btn btn-gold" data-crop="save">Use this crop</button></div>';
@@ -2172,6 +2322,22 @@ async function cropAct(act) {
     const btn = document.querySelector('[data-crop="save"]');
     if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
     try {
+      if (cs.slot === "mysig") {
+        const flat = warpQuad(cs.img, cs.corners, 1600, false, true);
+        const url = sigFromCanvas(flat);
+        if (!url) {
+          if (btn) { btn.disabled = false; btn.textContent = "Use this crop"; }
+          toast("Couldn't find a signature. Use dark pen on white paper and crop close around it.");
+          return;
+        }
+        await deletePhoto(cs.origId);
+        store.settings.mySig = url;
+        save();
+        closeCrop();
+        render();
+        toast("Signature saved.");
+        return;
+      }
       const out = warpQuad(cs.img, cs.corners, 2000, cs.enhance);
       const blob = await new Promise((res) => out.toBlob(res, "image/jpeg", 0.8));
       const r = active();
@@ -2193,7 +2359,7 @@ async function cropAct(act) {
 }
 
 // Perspective-correct the chosen quad into a flat rectangle (like a document scanner).
-function warpQuad(img, corners, maxEdge, enhance) {
+function warpQuad(img, corners, maxEdge, enhance, noSnap) {
   const p = corners;
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   let W = Math.max(dist(p[0], p[1]), dist(p[3], p[2]));
@@ -2201,7 +2367,8 @@ function warpQuad(img, corners, maxEdge, enhance) {
   // Angled photos make the near edge look wider. JHA sheets are letter paper, so snap
   // anything close to 8.5 x 11 to the true shape.
   const ratio = W / H;
-  if (ratio > 0.6 && ratio < 1.0) W = H * (8.5 / 11);
+  if (noSnap) { /* signatures keep their own shape */ }
+  else if (ratio > 0.6 && ratio < 1.0) W = H * (8.5 / 11);
   else if (ratio >= 1.0 && ratio < 1.65) H = W * (8.5 / 11);
   const sc = Math.min(1, maxEdge / Math.max(W, H));
   W = Math.max(1, Math.round(W * sc));
