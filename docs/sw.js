@@ -1,9 +1,9 @@
-const CACHE = "stx-dps-v24";
+const CACHE = "stx-dps-v25";
 const ASSETS = [
   "./",
   "./index.html",
   "./app.js",
-  "./app.js?v=24",
+  "./app.js?v=25",
   "./fonts/sig-classic.woff2",
   "./fonts/sig-formal.woff2",
   "./fonts/sig-bold.woff2",
@@ -22,7 +22,9 @@ const ASSETS = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    // cache: "reload" skips the browser's own short-term cache, so a new version never
+    // stores files left over from the version before it.
+    caches.open(CACHE).then((cache) => cache.addAll(ASSETS.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting())
   );
 });
 

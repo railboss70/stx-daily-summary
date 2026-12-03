@@ -1,5 +1,5 @@
 const DEFAULT_EMAIL = "reports@stxrailroad.com";
-const APP_VERSION = "24";
+const APP_VERSION = "25";
 const CREW_PRESETS = ["Foreman", "Laborer", "Operator", "Hi-Rail Operator", "Truck Driver", "Welder", "Flagman"];
 const EQUIP_PRESETS = ["Excavator", "Tamper", "Regulator", "Spike Driver", "Loader", "Pickup"];
 const PRESETS = CREW_PRESETS.concat(EQUIP_PRESETS);
@@ -468,6 +468,7 @@ function teardownSig() {
 }
 
 function render() {
+  if (swUpdateWaiting && screen === "home" && !document.getElementById("crop")) { location.reload(); return; }
   let focusSel = "";
   let caret = null;
   const prev = document.activeElement;
@@ -3851,11 +3852,30 @@ function markSent() {
   render();
 }
 
+// App updates: check for a new version whenever the app comes back on screen. When
+// one takes over, reload into it right away on the home screen; in the middle of a
+// report, wait until the supervisor is back on the home screen.
+let swUpdateWaiting = false;
+function watchForUpdates() {
+  if (!("serviceWorker" in navigator)) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || swUpdateWaiting) return;
+    swUpdateWaiting = true;
+    if (screen === "home" && !document.getElementById("crop")) location.reload();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    navigator.serviceWorker.getRegistration().then((reg) => { if (reg) reg.update(); }).catch(() => {});
+  });
+}
+
 async function boot() {
   try {
     await load();
     render();
     loadLogo();
+    watchForUpdates();
   } catch (err) {
     const el = document.getElementById("app");
     if (el) el.innerHTML = '<header class="hero"><h1>STX Daily</h1></header><main class="content"><div class="card"><p>Could not load the report app. Close Safari and open the link again.</p><p class="hint">' + esc(String(err)) + "</p></div></main>";
