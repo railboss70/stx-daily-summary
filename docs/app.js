@@ -1,5 +1,5 @@
 const DEFAULT_EMAIL = "reports@stxrailroad.com";
-const APP_VERSION = "21";
+const APP_VERSION = "22";
 const CREW_PRESETS = ["Foreman", "Laborer", "Operator", "Hi-Rail Operator", "Truck Driver", "Welder", "Flagman"];
 const EQUIP_PRESETS = ["Excavator", "Tamper", "Regulator", "Spike Driver", "Loader", "Pickup"];
 const PRESETS = CREW_PRESETS.concat(EQUIP_PRESETS);
@@ -39,6 +39,13 @@ const CLOSEOUT = [
   ["chocks", "Equipment parked with wheel chocks", "Equip. parked w/ chocks"],
   ["jobsiteClean", "Jobsite clean", "Jobsite clean"],
   ["materialsSecured", "Materials stored clear of track", "Materials clear of track"],
+];
+// Typed signature styles. Fonts ship with the app (fonts/) so they work offline.
+const SIG_STYLES = [
+  { id: "classic", label: "Classic", family: "STX Sig Classic", file: "./fonts/sig-classic.woff2", scale: 1 },
+  { id: "formal", label: "Formal", family: "STX Sig Formal", file: "./fonts/sig-formal.woff2", scale: 1.05 },
+  { id: "bold", label: "Bold", family: "STX Sig Bold", file: "./fonts/sig-bold.woff2", scale: 1 },
+  { id: "pen", label: "Handwritten", family: "STX Sig Pen", file: "./fonts/sig-pen.woff2", scale: 0.8 },
 ];
 // Table 3: Expansion Required for Jointed Rail (shims per 39-foot rail).
 const RAIL_GAPS = [
@@ -124,6 +131,10 @@ function blankReport(settings) {
     materialsSecured: "",
     photos: [],
     signatureDataUrl: "",
+    sigDrawUrl: "",
+    sigMode: settings.sigMode === "type" ? "type" : "draw",
+    sigStyle: settings.sigStyle || "",
+    sigName: "",
     recipientEmail: s.defaultEmail || DEFAULT_EMAIL,
     pdfTitle: "",
     pdfTitleCustom: false,
@@ -304,6 +315,10 @@ function fillReport(r) {
   if (r.equipmentIssuesExplain == null) r.equipmentIssuesExplain = "";
   if (r.railWork == null) r.railWork = "";
   if (r.railGap == null) r.railGap = "";
+  if (r.sigMode !== "type" && r.sigMode !== "draw") r.sigMode = "draw";
+  if (r.sigStyle == null) r.sigStyle = "";
+  if (r.sigName == null) r.sigName = "";
+  if (r.sigDrawUrl == null) r.sigDrawUrl = "";
   if (r.pdfTitle == null) r.pdfTitle = "";
   if (r.pdfTitleCustom == null) r.pdfTitleCustom = false;
   if (!r.delaysYN && String(r.delays || "").trim()) r.delaysYN = "yes";
@@ -1135,9 +1150,64 @@ function stepHtml(r) {
     field("Email to", '<input type="email" inputmode="email" data-k="recipientEmail" value="' + esc(r.recipientEmail) + '" />') +
     '<p class="hint">This goes out with the report to ' + DEFAULT_EMAIL + "</p>" +
     "<label>Signature</label>" +
-    '<canvas class="sig" id="sig"></canvas>' +
-    '<button class="btn btn-ghost" data-act="clearsig">Clear signature</button></div>' +
+    '<div class="seg sig-mode"><button type="button" data-sigmode="draw" class="' + (r.sigMode !== "type" ? "on" : "") + '">Draw it</button>' +
+    '<button type="button" data-sigmode="type" class="' + (r.sigMode === "type" ? "on" : "") + '">Pick a style</button></div>' +
+    (r.sigMode === "type" ? typedSigHtml(r) :
+      '<canvas class="sig" id="sig"></canvas>' +
+      '<button class="btn btn-ghost" data-act="clearsig">Clear signature</button>') +
+    "</div>" +
     layoutCard(r);
+}
+
+function sigNameOf(r) {
+  return String(r.sigName || "").trim() || String(r.printName || "").trim();
+}
+function typedSigHtml(r) {
+  const name = sigNameOf(r);
+  return field("Name to sign", '<input data-k="sigName" value="' + esc(r.sigName || "") + '" placeholder="' + esc(r.printName || "Your name") + '" autocapitalize="words" />') +
+    '<p class="hint">Tap the style you want. That becomes your signature on this report.</p>' +
+    '<div class="sig-styles">' + SIG_STYLES.map((st) =>
+      '<button type="button" data-sigstyle="' + st.id + '" class="sig-style' + (r.sigStyle === st.id && r.signatureDataUrl ? " on" : "") + '">' +
+      '<span class="sig-style-name" style="font-family:\'' + st.family + '\',cursive;font-size:' + Math.round(30 * st.scale) + 'px">' + esc(name || "Your name") + "</span>" +
+      '<span class="sig-style-label">' + st.label + (r.sigStyle === st.id && r.signatureDataUrl ? " · Signed" : "") + "</span></button>").join("") +
+    "</div>";
+}
+// Draw the name in the chosen style on a wide transparent canvas (5:1, the same
+// shape as the signature line on the PDF) and use it as the signature.
+async function renderTypedSig(name, styleId) {
+  const st = SIG_STYLES.find((x) => x.id === styleId);
+  if (!st || !name) return "";
+  try { await document.fonts.load('80px "' + st.family + '"', name); } catch (e) {}
+  const W = 1200, H = 240;
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext("2d");
+  let size = Math.round(150 * st.scale);
+  ctx.font = size + 'px "' + st.family + '", cursive';
+  const maxW = W - 40;
+  const w = ctx.measureText(name).width;
+  if (w > maxW) { size = Math.floor(size * maxW / w); ctx.font = size + 'px "' + st.family + '", cursive'; }
+  ctx.fillStyle = "#142033";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(name, 20, Math.round(H * 0.68));
+  return c.toDataURL("image/png");
+}
+let typedSigTimer = null;
+function queueTypedSig() {
+  clearTimeout(typedSigTimer);
+  typedSigTimer = setTimeout(async () => {
+    const r = active();
+    if (!r || r.sigMode !== "type" || !r.sigStyle || !r.signatureDataUrl) return;
+    const url = await renderTypedSig(sigNameOf(r), r.sigStyle);
+    if (url) { patch({ signatureDataUrl: url }); prepareSendFiles(); }
+  }, 400);
+}
+function refreshSigPreviews() {
+  const r = active();
+  if (!r) return;
+  const name = sigNameOf(r) || "Your name";
+  document.querySelectorAll(".sig-style-name").forEach((el) => { el.textContent = name; });
 }
 
 function layoutCard(r) {
@@ -1338,6 +1408,7 @@ function bind() {
       if (weatherDateOk(r.date) && String(r.jobCity || "").trim() && String(r.jobState || "").trim().length >= 2) scheduleWeather();
     }
     if (step === 6 && (k === "pdfTitle" || k === "printName")) queuePrepare();
+    if (k === "sigName" || k === "printName") { refreshSigPreviews(); queueTypedSig(); }
   }));
   document.querySelectorAll("[data-caption]").forEach((el) => el.addEventListener("input", () => {
     const id = el.getAttribute("data-caption");
@@ -1515,6 +1586,32 @@ function bind() {
     if (savedName) patch({ jobName: savedName });
     render();
   }));
+  document.querySelectorAll("[data-sigmode]").forEach((b) => b.addEventListener("click", () => {
+    const r = active();
+    const mode = b.getAttribute("data-sigmode");
+    if (!r || r.sigMode === mode) return;
+    // Switching how to sign starts the signature over.
+    patch({ sigMode: mode, signatureDataUrl: "", sigDrawUrl: "" });
+    store.settings.sigMode = mode;
+    save();
+    render();
+    prepareSendFiles();
+  }));
+  document.querySelectorAll("[data-sigstyle]").forEach((b) => b.addEventListener("click", async () => {
+    const r = active();
+    const id = b.getAttribute("data-sigstyle");
+    const name = r ? sigNameOf(r) : "";
+    if (!r) return;
+    if (!name) { toast("Enter your name first."); return; }
+    const url = await renderTypedSig(name, id);
+    if (!url) return;
+    patch({ sigMode: "type", sigStyle: id, signatureDataUrl: url, sigDrawUrl: "" });
+    store.settings.sigMode = "type";
+    store.settings.sigStyle = id;
+    save();
+    render();
+    prepareSendFiles();
+  }));
   document.querySelectorAll("[data-railgap]").forEach((b) => b.addEventListener("click", () => {
     patch({ railGap: b.getAttribute("data-railgap") });
     render();
@@ -1605,7 +1702,7 @@ function onAct(e) {
   if (act === "photo") { const el = document.getElementById("photoFile"); if (el) el.click(); }
   if (act === "library") { const el = document.getElementById("libraryFile"); if (el) el.click(); }
   if (act === "clearsig") {
-    patch({ signatureDataUrl: "" });
+    patch({ signatureDataUrl: "", sigDrawUrl: "" });
     setupSig(true);
     prepareSendFiles();
   }
@@ -2309,19 +2406,20 @@ function setupSig(clear) {
   canvas.width = w * 2;
   canvas.height = h * 2;
   ctx.setTransform(2, 0, 0, 2, 0, 0);
-  ctx.lineWidth = 2.2;
+  ctx.lineWidth = 2.4;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.strokeStyle = "#142033";
   ctx.fillStyle = "#142033";
-  if (r && r.signatureDataUrl && !clear) {
+  const saved = r && (r.sigDrawUrl || (r.sigMode !== "type" ? r.signatureDataUrl : ""));
+  if (saved && !clear) {
     const im = new Image();
     im.onload = () => ctx.drawImage(im, 0, 0, w, h);
-    im.src = r.signatureDataUrl;
+    im.src = saved;
   }
   let drawing = false;
   let moved = false;
-  let last = null;
+  let pts = [];
   const pos = (ev) => {
     const rect = canvas.getBoundingClientRect();
     return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
@@ -2330,29 +2428,48 @@ function setupSig(clear) {
     ev.preventDefault();
     drawing = true;
     moved = false;
-    last = pos(ev);
+    pts = [pos(ev)];
+  };
+  // Smooth the stroke: curve through the midpoints of the finger's path, and use
+  // every touch sample the phone reports (not just one per frame).
+  const addPoint = (p) => {
+    const last = pts[pts.length - 1];
+    if (last && Math.hypot(p.x - last.x, p.y - last.y) < 0.8) return;
+    pts.push(p);
+    moved = true;
+    const n = pts.length;
+    if (n < 3) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      return;
+    }
+    const p0 = pts[n - 3], p1 = pts[n - 2], p2 = pts[n - 1];
     ctx.beginPath();
-    ctx.moveTo(last.x, last.y);
+    ctx.moveTo((p0.x + p1.x) / 2, (p0.y + p1.y) / 2);
+    ctx.quadraticCurveTo(p1.x, p1.y, (p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+    ctx.stroke();
   };
   const move = (ev) => {
     if (!drawing) return;
     ev.preventDefault();
-    const p = pos(ev);
-    if (last && Math.hypot(p.x - last.x, p.y - last.y) < 0.5) return;
-    moved = true;
-    ctx.lineTo(p.x, p.y);
-    ctx.stroke();
-    last = p;
+    const list = typeof ev.getCoalescedEvents === "function" ? ev.getCoalescedEvents() : [];
+    if (list && list.length) list.forEach((e) => addPoint(pos(e)));
+    else addPoint(pos(ev));
   };
   const end = () => {
     if (!drawing) return;
     drawing = false;
+    const last = pts[pts.length - 1];
     if (!moved && last) {
       ctx.beginPath();
-      ctx.arc(last.x, last.y, 1.3, 0, Math.PI * 2);
+      ctx.arc(last.x, last.y, 1.4, 0, Math.PI * 2);
       ctx.fill();
     }
-    patch({ signatureDataUrl: canvas.toDataURL("image/png") });
+    pts = [];
+    const full = canvas.toDataURL("image/png");
+    patch({ sigDrawUrl: full, signatureDataUrl: trimSig(canvas) || full });
     prepareSendFiles();
   };
   canvas.addEventListener("pointerdown", start);
@@ -2360,6 +2477,36 @@ function setupSig(clear) {
   window.addEventListener("pointerup", end);
   window.addEventListener("pointercancel", end);
   sigHandlers = { canvas: canvas, start: start, move: move, end: end };
+}
+
+// Cut the empty space around a drawn signature so it fills the signature line.
+function trimSig(canvas) {
+  try {
+    const W = canvas.width, H = canvas.height;
+    const d = canvas.getContext("2d").getImageData(0, 0, W, H).data;
+    let x0 = W, y0 = H, x1 = -1, y1 = -1;
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        if (d[(y * W + x) * 4 + 3] > 10) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+    }
+    if (x1 < 0) return "";
+    const pad = 12;
+    x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad);
+    x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
+    const out = document.createElement("canvas");
+    out.width = x1 - x0 + 1;
+    out.height = y1 - y0 + 1;
+    out.getContext("2d").drawImage(canvas, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+    return out.toDataURL("image/png");
+  } catch (e) {
+    return "";
+  }
 }
 
 function yn(v) { return v === "yes" ? "YES" : v === "no" ? "NO" : v === "na" ? "N/A" : "—"; }
@@ -3062,7 +3209,14 @@ async function buildPdfCore(r, opts) {
   doc.setTextColor(INK[0], INK[1], INK[2]);
   doc.text(r.printName || " ", margin, top + D.sl - 6);
   if (r.signatureDataUrl) {
-    try { doc.addImage(r.signatureDataUrl, "PNG", margin + 240, top + D.sl - 34 * D.ss - 2, 170 * D.ss, 34 * D.ss, undefined, "FAST"); } catch (e) {}
+    // Fit the signature inside the box without stretching it.
+    try {
+      const boxW = 170 * D.ss, boxH = 34 * D.ss;
+      const ip = doc.getImageProperties(r.signatureDataUrl);
+      const k = Math.min(boxW / ip.width, boxH / ip.height);
+      const sw = ip.width * k, sh = ip.height * k;
+      doc.addImage(r.signatureDataUrl, "PNG", margin + 240, top + D.sl - 2 - sh, sw, sh, undefined, "FAST");
+    } catch (e) {}
   }
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8);
