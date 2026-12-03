@@ -1,5 +1,5 @@
 const DEFAULT_EMAIL = "reports@stxrailroad.com";
-const APP_VERSION = "23";
+const APP_VERSION = "24";
 const CREW_PRESETS = ["Foreman", "Laborer", "Operator", "Hi-Rail Operator", "Truck Driver", "Welder", "Flagman"];
 const EQUIP_PRESETS = ["Excavator", "Tamper", "Regulator", "Spike Driver", "Loader", "Pickup"];
 const PRESETS = CREW_PRESETS.concat(EQUIP_PRESETS);
@@ -3376,13 +3376,15 @@ async function buildPdfCore(r, opts) {
   doc.setTextColor(INK[0], INK[1], INK[2]);
   doc.text(r.printName || " ", margin, top + D.sl - 6);
   if (r.signatureDataUrl) {
-    // Fit the signature inside the box without stretching it.
+    // Fit the signature inside the box without stretching it. The box runs most of
+    // the line's length and rises a little above it, so signatures print at a real size;
+    // the bottom dips just under the line, the way people actually sign.
     try {
-      const boxW = 170 * D.ss, boxH = 34 * D.ss;
+      const boxW = 280 * D.ss, boxH = 46 * D.ss;
       const ip = doc.getImageProperties(r.signatureDataUrl);
       const k = Math.min(boxW / ip.width, boxH / ip.height);
       const sw = ip.width * k, sh = ip.height * k;
-      doc.addImage(r.signatureDataUrl, "PNG", margin + 240, top + D.sl - 2 - sh, sw, sh, undefined, "FAST");
+      doc.addImage(r.signatureDataUrl, "PNG", margin + 240, top + D.sl + 3 * D.ss - sh, sw, sh, undefined, "FAST");
     } catch (e) {}
   }
   doc.setFont("helvetica", "bold");
